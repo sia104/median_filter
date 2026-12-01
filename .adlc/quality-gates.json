@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0",
+  "workflow": ".github/workflows/adlc.yml",
+  "required_commands": [
+    "uv run pytest"
+  ],
+  "required_gates": [
+    {
+      "name": "tests",
+      "command": "uv run pytest",
+      "execution_mode": "argv"
+    },
+    {
+      "name": "secrets-tree",
+      "command": "gitleaks dir --no-banner --redact --exit-code 1 .",
+      "execution_mode": "argv"
+    },
+    {
+      "name": "deps-osv",
+      "command": "osv-scanner scan source --allow-no-lockfiles -r .",
+      "execution_mode": "argv"
+    },
+    {
+      "name": "sast-semgrep",
+      "command": "semgrep scan --config p/default --error --metrics=off --disable-version-check --quiet .",
+      "execution_mode": "argv"
+    }
+  ],
+  "required_fragments": {}
+}

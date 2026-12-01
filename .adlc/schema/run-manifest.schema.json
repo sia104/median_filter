@@ -1,0 +1,570 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/adlc/run-manifest.schema.json",
+  "title": "ASF Run Manifest",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "run_id",
+    "revision",
+    "started_at",
+    "ended_at",
+    "project",
+    "adlc",
+    "context",
+    "git",
+    "lifecycle",
+    "transitions",
+    "governance",
+    "retrospective",
+    "verification",
+    "risk_assessments",
+    "human_decisions",
+    "failures_and_interventions",
+    "artifacts"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "2.0"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "ended_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "project": {
+      "type": "object",
+      "required": [
+        "name",
+        "repository"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "adlc": {
+      "type": "object",
+      "required": [
+        "version",
+        "agents_md_sha256",
+        "skills"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agents_md_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "version",
+              "sha256"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "context": {
+      "type": "object"
+    },
+    "git": {
+      "type": "object"
+    },
+    "lifecycle": {
+      "type": "object",
+      "required": [
+        "active_run_id",
+        "current_state",
+        "history",
+        "suspended_from",
+        "next_permitted_states",
+        "open"
+      ],
+      "properties": {
+        "active_run_id": {
+          "type": "string"
+        },
+        "current_state": {
+          "enum": [
+            "intake",
+            "awaiting-go",
+            "planning",
+            "sealing",
+            "building",
+            "reviewing",
+            "evaluating",
+            "hardening",
+            "landing",
+            "landed",
+            "learning",
+            "closed",
+            "waiting-usage",
+            "escalated",
+            "abandoned"
+          ]
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "intake",
+              "awaiting-go",
+              "planning",
+              "sealing",
+              "building",
+              "reviewing",
+              "evaluating",
+              "hardening",
+              "landing",
+              "landed",
+              "learning",
+              "closed",
+              "waiting-usage",
+              "escalated",
+              "abandoned"
+            ]
+          }
+        },
+        "suspended_from": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "intake",
+              "awaiting-go",
+              "planning",
+              "sealing",
+              "building",
+              "reviewing",
+              "evaluating",
+              "hardening",
+              "landing",
+              "landed",
+              "learning",
+              "closed",
+              "waiting-usage",
+              "escalated",
+              "abandoned"
+            ]
+          }
+        },
+        "next_permitted_states": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "intake",
+              "awaiting-go",
+              "planning",
+              "sealing",
+              "building",
+              "reviewing",
+              "evaluating",
+              "hardening",
+              "landing",
+              "landed",
+              "learning",
+              "closed",
+              "waiting-usage",
+              "escalated",
+              "abandoned"
+            ]
+          }
+        },
+        "open": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "transitions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "reason",
+          "evidence",
+          "head",
+          "recorded_at"
+        ],
+        "properties": {
+          "from": {
+            "enum": [
+              "intake",
+              "awaiting-go",
+              "planning",
+              "sealing",
+              "building",
+              "reviewing",
+              "evaluating",
+              "hardening",
+              "landing",
+              "landed",
+              "learning",
+              "closed",
+              "waiting-usage",
+              "escalated",
+              "abandoned"
+            ]
+          },
+          "to": {
+            "enum": [
+              "intake",
+              "awaiting-go",
+              "planning",
+              "sealing",
+              "building",
+              "reviewing",
+              "evaluating",
+              "hardening",
+              "landing",
+              "landed",
+              "learning",
+              "closed",
+              "waiting-usage",
+              "escalated",
+              "abandoned"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "head": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "governance": {
+      "type": "object",
+      "required": [
+        "controls",
+        "preflight_evidence"
+      ],
+      "properties": {
+        "controls": {
+          "type": "object",
+          "required": [
+            "feature_branch",
+            "executed_gates_only",
+            "quality_gate_changes",
+            "human_decisions",
+            "ci_before_merge",
+            "human_merge"
+          ],
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "enforcement"
+            ],
+            "properties": {
+              "enforcement": {
+                "enum": [
+                  "procedural",
+                  "technical"
+                ]
+              },
+              "note": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "preflight_evidence": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "retrospective": {
+      "type": "object"
+    },
+    "verification": {
+      "type": "object",
+      "required": [
+        "quality_gates",
+        "unverified_acceptance_criteria"
+      ],
+      "properties": {
+        "quality_gates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "command",
+              "execution_mode",
+              "source",
+              "status",
+              "exit_code",
+              "head",
+              "working_tree_fingerprint",
+              "evidence"
+            ],
+            "properties": {
+              "source": {
+                "const": "deterministic-execution"
+              },
+              "status": {
+                "enum": [
+                  "pass",
+                  "fail"
+                ]
+              }
+            }
+          }
+        },
+        "unverified_acceptance_criteria": {
+          "type": "array"
+        }
+      },
+      "additionalProperties": false
+    },
+    "risk_assessments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "tier",
+          "reasons",
+          "changed_paths",
+          "inputs",
+          "source",
+          "head",
+          "working_tree_fingerprint"
+        ],
+        "properties": {
+          "tier": {
+            "enum": [
+              "low",
+              "high"
+            ]
+          },
+          "source": {
+            "const": "asf-computed"
+          }
+        }
+      }
+    },
+    "human_decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "decision",
+          "state",
+          "visit",
+          "actor",
+          "provenance",
+          "recorded_at"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "go",
+              "ruling"
+            ]
+          },
+          "actor": {
+            "const": "human"
+          },
+          "provenance": {
+            "const": "interactive-tty-challenge"
+          },
+          "article": {
+            "type": "string",
+            "pattern": "^A[1-9][0-9]*$"
+          },
+          "article_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "failures_and_interventions": {
+      "type": "array"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "type",
+          "category",
+          "created_at"
+        ],
+        "properties": {
+          "type": {
+            "enum": [
+              "file",
+              "reference",
+              "derived",
+              "repository"
+            ]
+          },
+          "category": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "supporting_evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "repository_path": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "rulings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "actor",
+          "article",
+          "summary",
+          "state",
+          "evidence",
+          "recorded_at",
+          "article_sha256"
+        ],
+        "properties": {
+          "actor": {
+            "const": "agent"
+          },
+          "article": {
+            "type": "string",
+            "pattern": "^A[1-9][0-9]*$"
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "recorded_at": {
+            "type": "string"
+          },
+          "article_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "citations_from_decision": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false
+}

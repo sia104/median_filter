@@ -24,3 +24,9 @@ jobs:
 
       - name: tests
         run: uv run pytest
+
+      - name: lint
+        run: uv run ruff check
+
+      - name: format
+        run: uv run ruff format --check

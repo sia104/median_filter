@@ -4,3 +4,5 @@
 .adlc/.mypy_cache/
 .adlc/.ruff_cache/
 .adlc/**/__pycache__/
+.venv/
+__pycache__/

@@ -40,6 +40,10 @@ uv run ruff check
 uv run ruff format --check
 ```
 
+`tests/test_browser.py` drives the page in headless Firefox, so it needs Firefox
+and geckodriver installed. Without them those tests are skipped, or fail when the
+`CI` environment variable is set.
+
 ## Filters
 
 | Filter | Parameters (defaults) |

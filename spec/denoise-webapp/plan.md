@@ -9,9 +9,10 @@ No Node toolchain is used.
 
 Pixels always flow through one path: **decode → validate → filter → encode**.
 
-1. `images.decode(data)` reads PNG/JPEG with Pillow and TIFF with tifffile. It
-   reads the header first and refuses images over 40 MP before decoding pixel
-   data (REQ-021), and refuses anything outside the supported forms (REQ-019).
+1. `images.decode(data)` reads PNG/JPEG with Pillow and TIFF with tifffile and
+   imagecodecs. It reads the structural headers first and refuses images over
+   40 MP before allocating pixel data (REQ-021), and refuses anything outside the
+   supported forms (REQ-019).
    It returns a `DecodedImage`: a `uint8`/`uint16` array (H×W or H×W×C), the
    source format (`png`, `jpeg`, `tiff`) and whether the last channel is alpha.
 2. `filters.validate(name, raw_params)` turns form strings into typed values and
@@ -47,7 +48,7 @@ errors to 400/413/415 with `{"error": ...}` bodies, sets `Content-Disposition`
 | Module | Owns | Depends on |
 | --- | --- | --- |
 | `denoise/filters.py` | parameter table, validation, filter maths | numpy, scipy, opencv, scikit-image |
-| `denoise/images.py` | decode, limits, encode, previews | Pillow, tifffile, numpy |
+| `denoise/images.py` | decode, limits, encode, previews | Pillow, tifffile, imagecodecs, numpy |
 | `denoise/app.py` | HTTP API, error mapping, upload limit, static serving | filters, images, FastAPI |
 | `denoise/cli.py` | start command | app, uvicorn |
 | `denoise/static/*` | the web page | the HTTP API only |
@@ -77,6 +78,7 @@ the running server.
   reference image.
 - **Byte-identical output (REQ-011).** PNG/TIFF writers must not embed times;
   checked by posting twice.
-- **Pixel limit before decode (REQ-021).** Pillow and tifffile both expose size
-  from the header; Pillow's own decompression-bomb guard is raised above 40 MP
-  so our check answers first.
+- **Pixel limit before decode (REQ-021).** The limit is checked on the sizes the
+  decoder will allocate: every PNG IHDR and JPEG frame header (more than one is
+  unsupported), and the TIFF page and tile, which tifffile alone decodes.
+  Pillow's decompression-bomb guard is not relied on.

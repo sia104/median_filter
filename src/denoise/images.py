@@ -4,11 +4,15 @@ Supported images (spec Definitions): 8-bit PNG in L, LA, RGB or RGBA; 8-bit
 JPEG in L or RGB; single-page greyscale TIFF at 8 or 16 bits, uncompressed or
 losslessly compressed. Anything else raises `UnsupportedImageError`.
 
-Every decoder reads the header first and refuses an image over `MAX_PIXELS`
-with `ImageTooLargeError` before any pixel data is decoded. Pillow's
-decompression-bomb guard runs only in `Image.open`, so the headers are read
-with the format plugins directly: our limit answers first, and always the same
-way, whatever the claimed size.
+Every decoder reads the structural headers first and refuses an image over
+`MAX_PIXELS` with `ImageTooLargeError` before any pixel buffer is allocated.
+The limit is checked on the sizes the decoder will allocate: PNG and JPEG
+headers are walked here, every image or frame header is read (Pillow keeps the
+last one), headers that disagree are unsupported, and Pillow's parsed size must
+equal the checked one. TIFF is read and decoded by tifffile alone, so the
+checked page and tile sizes are the allocated ones. Pillow's own
+decompression-bomb guard runs only in `Image.open`, which is not used, so our
+limit always answers the same way whatever the claimed size.
 """
 
 import io
@@ -20,7 +24,7 @@ from typing import Literal, NamedTuple
 
 import numpy as np
 import tifffile
-from PIL import Image, ImageFile, JpegImagePlugin, PngImagePlugin, TiffImagePlugin
+from PIL import Image, ImageFile, JpegImagePlugin, PngImagePlugin
 
 MAX_PIXELS = 40_000_000
 
@@ -40,8 +44,8 @@ PNG_MODES = {"L", "LA", "RGB", "RGBA"}
 JPEG_MODES = {"L", "RGB"}
 ALPHA_MODES = {"LA", "RGBA"}
 
-# Lossless compressions that Pillow's libtiff decodes. JPEG-in-TIFF is lossy and
-# so outside the supported forms.
+# Lossless compressions, decoded by tifffile with imagecodecs. JPEG-in-TIFF is
+# lossy and so outside the supported forms.
 TIFF_COMPRESSIONS = {
     tifffile.COMPRESSION.NONE,
     tifffile.COMPRESSION.LZW,
@@ -51,7 +55,15 @@ TIFF_COMPRESSIONS = {
     tifffile.COMPRESSION.ZSTD,
     tifffile.COMPRESSION.LZMA,
 }
-TIFF_DTYPES = {8: np.dtype(np.uint8), 16: np.dtype(np.uint16)}
+TIFF_BITS = {8, 16}
+TIFF_PHOTOMETRICS = {tifffile.PHOTOMETRIC.MINISBLACK, tifffile.PHOTOMETRIC.MINISWHITE}
+
+# JPEG frame headers (SOF0-SOF15 less DHT, JPG and DAC) and the markers that
+# carry no length field (TEM, RST0-7, SOI).
+JPEG_FRAME_MARKERS = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+JPEG_STANDALONE_MARKERS = frozenset({0x01, *range(0xD0, 0xD9)})
+JPEG_SCAN_OR_END = frozenset({0xDA, 0xD9})
+MPF_NUMBER_OF_IMAGES = 0xB001  # CIPA DC-007 multi-picture index tag
 
 
 class ImageError(Exception):
@@ -66,11 +78,12 @@ class UnsupportedImageError(ImageError):
 
 
 class ImageTooLargeError(ImageError):
-    """The image has more than `MAX_PIXELS` pixels (the API answers 413)."""
+    """The image, or a buffer its decoder would allocate, has more than
+    `MAX_PIXELS` pixels (the API answers 413)."""
 
-    def __init__(self, width: int, height: int) -> None:
+    def __init__(self, width: int, height: int, part: str = "Image") -> None:
         super().__init__(
-            f"Image is {width}x{height} = {width * height:,} pixels; "
+            f"{part} is {width}x{height} = {width * height:,} pixels; "
             f"the limit is {MAX_PIXELS:,} pixels."
         )
 
@@ -133,21 +146,21 @@ def _undecodable(kind: str) -> Iterator[None]:
         raise UnsupportedImageError(f"the {kind} file could not be decoded") from error
 
 
-def _check_size(width: int, height: int) -> None:
+def _check_size(width: int, height: int, part: str = "Image") -> None:
     if width * height > MAX_PIXELS:
-        raise ImageTooLargeError(width, height)
+        raise ImageTooLargeError(width, height, part)
+
+
+def _check_parsed_size(image: ImageFile.ImageFile, size: tuple[int, int]) -> None:
+    """Pillow must allocate the size that was checked against the limit."""
+    if image.size != size:
+        raise UnsupportedImageError(f"the {image.format} headers disagree on its size")
 
 
 def _decode_png(data: bytes) -> DecodedImage:
-    # IHDR must be the first chunk; Pillow hides the bit depth (it reads 16-bit
-    # RGB and 1/2/4-bit greyscale as 8-bit modes), so read it from the bytes.
-    if len(data) < 33 or data[12:16] != b"IHDR":
-        raise UnsupportedImageError("the PNG file has no image header")
-    width, height, bit_depth = struct.unpack(">IIB", data[16:25])
-    _check_size(width, height)
-    if bit_depth != 8:
-        raise UnsupportedImageError(f"the PNG has {bit_depth} bits per sample")
+    width, height = _png_size(data)
     with _undecodable("PNG"), PngImagePlugin.PngImageFile(io.BytesIO(data)) as image:
+        _check_parsed_size(image, (width, height))
         if image.mode not in PNG_MODES:
             raise UnsupportedImageError(f"the PNG is in {image.mode} mode")
         if getattr(image, "n_frames", 1) != 1:
@@ -155,46 +168,137 @@ def _decode_png(data: bytes) -> DecodedImage:
         return DecodedImage(_pixels(image), "png", image.mode in ALPHA_MODES)
 
 
+def _png_size(data: bytes) -> tuple[int, int]:
+    """The width and height of the PNG's only image header, within the limit.
+
+    Walks the chunks before the image data. Pillow keeps the last IHDR it
+    meets, so every IHDR is checked against the limit and more than one is
+    unsupported. Pillow hides the bit depth (it reads 16-bit RGB and 1/2/4-bit
+    greyscale as 8-bit modes), so it is read from the bytes too.
+    """
+    if data[12:16] != b"IHDR":
+        raise UnsupportedImageError("the PNG file has no image header")
+    headers = []
+    offset = len(PNG_SIGNATURE)
+    while offset + 8 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, offset)
+        if kind == b"IDAT":
+            break
+        if kind == b"IHDR":
+            headers.append(data[offset + 8 : offset + 8 + length])
+        offset += 12 + length
+    sizes = [struct.unpack(">II", header[:8]) for header in headers if len(header) >= 8]
+    for width, height in sizes:
+        _check_size(width, height)
+    if len(headers) != 1:
+        raise UnsupportedImageError(f"the PNG has {len(headers)} image headers")
+    if len(headers[0]) != 13:
+        raise UnsupportedImageError("the PNG image header is malformed")
+    bit_depth = headers[0][8]
+    if bit_depth != 8:
+        raise UnsupportedImageError(f"the PNG has {bit_depth} bits per sample")
+    return sizes[0]
+
+
 def _decode_jpeg(data: bytes) -> DecodedImage:
+    width, height = _jpeg_size(data)
     with _undecodable("JPEG"), JpegImagePlugin.JpegImageFile(io.BytesIO(data)) as image:
-        _check_size(*image.size)
+        _check_parsed_size(image, (width, height))
         if image.mode not in JPEG_MODES:
             raise UnsupportedImageError(f"the JPEG is in {image.mode} mode")
         return DecodedImage(_pixels(image), "jpeg", False)
 
 
+def _jpeg_size(data: bytes) -> tuple[int, int]:
+    """The width and height of the JPEG's only frame header, within the limit.
+
+    Walks the marker segments up to the first scan. Pillow keeps the last frame
+    header it meets, so every one is checked against the limit and more than one
+    is unsupported, as is a multi-picture (MPF) container of several images.
+    Stray bytes between segments are skipped, as Pillow and libjpeg do.
+    """
+    frames: list[tuple[int, int]] = []
+    images = 1
+    offset = len(JPEG_SIGNATURE) - 1
+    while (offset := data.find(b"\xff", offset)) != -1 and offset + 1 < len(data):
+        marker = data[offset + 1]
+        if marker == 0xFF:  # fill byte
+            offset += 1
+            continue
+        if marker in JPEG_SCAN_OR_END:
+            break
+        if marker in JPEG_STANDALONE_MARKERS:
+            offset += 2
+            continue
+        if offset + 4 > len(data):
+            break
+        (length,) = struct.unpack_from(">H", data, offset + 2)
+        payload = data[offset + 4 : offset + 2 + length]
+        if marker in JPEG_FRAME_MARKERS and len(payload) >= 5:
+            height, width = struct.unpack_from(">HH", payload, 1)
+            frames.append((width, height))
+        elif marker == 0xE2 and payload.startswith(b"MPF\x00"):
+            images = _mpf_image_count(payload[4:])
+        offset += 2 + length
+    for width, height in frames:
+        _check_size(width, height)
+    if len(frames) != 1:
+        raise UnsupportedImageError(f"the JPEG has {len(frames)} frame headers")
+    if images != 1:
+        raise UnsupportedImageError("the JPEG is a multi-picture file")
+    return frames[0]
+
+
+def _mpf_image_count(index: bytes) -> int:
+    """NumberOfImages from an MPF index (a TIFF-style IFD), or 0 if unreadable."""
+    order = {b"II": "<", b"MM": ">"}.get(index[:2])
+    if order is None or len(index) < 8:
+        return 0
+    (ifd,) = struct.unpack_from(order + "I", index, 4)
+    if ifd + 2 > len(index):
+        return 0
+    (count,) = struct.unpack_from(order + "H", index, ifd)
+    for entry in range(ifd + 2, min(ifd + 2 + 12 * count, len(index) - 11), 12):
+        tag, _, _, value = struct.unpack_from(order + "HHII", index, entry)
+        if tag == MPF_NUMBER_OF_IMAGES:
+            return value
+    return 0
+
+
 def _decode_tiff(data: bytes) -> DecodedImage:
-    # tifffile reads the header; Pillow decodes the pixels, because tifffile
-    # needs the optional imagecodecs package for LZW and zstd.
-    with _undecodable("TIFF"):
-        with tifffile.TiffFile(io.BytesIO(data)) as tiff:
-            page = tiff.pages.first
-            _check_size(page.imagewidth, page.imagelength)
-            dtype = _tiff_dtype(page, len(tiff.pages))
-        with TiffImagePlugin.TiffImageFile(io.BytesIO(data)) as image:
-            pixels = _pixels(image)
-        if pixels.shape != (page.imagelength, page.imagewidth) or pixels.dtype != dtype:
-            raise UnsupportedImageError("the TIFF pixel data does not match its header")
+    # tifffile both reads the header and decodes, so the sizes checked here are
+    # the ones it allocates: the page, and one tile at a time (maxworkers=1).
+    # Strips are at most the page's size. Pixels stay in stored orientation.
+    with _undecodable("TIFF"), tifffile.TiffFile(io.BytesIO(data)) as tiff:
+        page = tiff.pages.first
+        _check_size(page.imagewidth, page.imagelength)
+        if page.is_tiled:
+            tile_length = page.tilelength * page.tiledepth
+            _check_size(page.tilewidth, tile_length, "TIFF tile")
+        _check_tiff_form(page, len(tiff.pages))
+        pixels = _native(page.asarray(maxworkers=1))
+        if page.photometric == tifffile.PHOTOMETRIC.MINISWHITE:
+            # tifffile returns stored values; white-is-zero stores max - v.
+            pixels = pixels.dtype.type(np.iinfo(pixels.dtype).max) - pixels
         return DecodedImage(pixels, "tiff", False)
 
 
-def _tiff_dtype(page: tifffile.TiffPage, page_count: int) -> np.dtype:
-    """The pixel dtype of a supported TIFF page, or raise why it is unsupported."""
+def _check_tiff_form(page: tifffile.TiffPage, page_count: int) -> None:
+    """Raise why a TIFF page is not a supported form, if it is not."""
     if page_count != 1:
         raise UnsupportedImageError(f"the TIFF has {page_count} pages")
     if page.samplesperpixel != 1 or page.imagedepth != 1:
         raise UnsupportedImageError("the TIFF is not greyscale")
-    if page.photometric != tifffile.PHOTOMETRIC.MINISBLACK:
+    if page.photometric not in TIFF_PHOTOMETRICS:
         raise UnsupportedImageError(f"the TIFF is {_name(page.photometric)}")
     if page.sampleformat != tifffile.SAMPLEFORMAT.UINT:
         raise UnsupportedImageError("the TIFF samples are not unsigned integers")
-    if page.bitspersample not in TIFF_DTYPES:
+    if page.bitspersample not in TIFF_BITS:
         raise UnsupportedImageError(f"the TIFF has {page.bitspersample}-bit samples")
     if page.compression not in TIFF_COMPRESSIONS:
         raise UnsupportedImageError(
             f"the TIFF uses {_name(page.compression)} compression"
         )
-    return TIFF_DTYPES[page.bitspersample]
 
 
 def _name(tag_value: object) -> str:
@@ -204,7 +308,10 @@ def _name(tag_value: object) -> str:
 
 def _pixels(image: ImageFile.ImageFile) -> np.ndarray:
     image.load()
-    pixels = np.array(image)
+    return _native(np.array(image))
+
+
+def _native(pixels: np.ndarray) -> np.ndarray:
     return pixels.astype(pixels.dtype.newbyteorder("="), copy=False)
 
 

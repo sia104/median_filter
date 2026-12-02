@@ -83,7 +83,7 @@ async function request(url, data) {
 }
 
 function stepFor(p) {
-  return p.type === "odd integer" ? 2 : p.type === "integer" ? 1 : 0.01;
+  return p.type === "odd integer" ? 2 : p.type === "integer" ? 1 : "any";
 }
 
 function make(tag, props) {
@@ -102,18 +102,9 @@ function renderParams() {
       textContent: `${p.min}–${p.max}${p.type === "odd integer" ? ", odd" : ""}`,
     });
     const number = make("input", { type: "number", id, name: p.name, required: true, ...limits });
-    const range = make("input", { type: "range", tabIndex: -1, ...limits });
-    range.setAttribute("aria-hidden", "true");
-    range.addEventListener("input", () => {
-      number.value = range.value;
-      markStale();
-    });
-    number.addEventListener("input", () => {
-      if (number.value !== "") range.value = number.value;
-      markStale();
-    });
+    number.addEventListener("input", markStale);
     const row = make("div", { className: "param" });
-    row.append(make("div", { className: "param-head" }), range);
+    row.append(make("div", { className: "param-head" }));
     row.firstChild.append(label, hint, number);
     params.append(row);
   }

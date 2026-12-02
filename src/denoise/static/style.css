@@ -254,11 +254,6 @@ select:disabled {
   border-color: var(--danger);
 }
 
-input[type="range"] {
-  width: 100%;
-  margin: 0;
-}
-
 /* Actions and status */
 
 .run {

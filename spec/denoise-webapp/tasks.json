@@ -1,0 +1,59 @@
+{
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Filter library: parameter table, validation and the four filters",
+      "kind": "judgment",
+      "reqs": ["REQ-004", "REQ-009", "REQ-011", "REQ-012", "REQ-013", "REQ-014", "REQ-015", "REQ-017"],
+      "depends_on": [],
+      "owned_files": ["pyproject.toml", "uv.lock", "src/denoise/filters.py", "tests/test_filters.py"],
+      "done": [
+        "`uv run pytest tests/test_filters.py` passes",
+        "pyproject.toml lists the runtime dependencies and the `denoise-web = \"denoise.cli:main\"` script",
+        "tests show each filter at defaults gains at least 2 dB PSNR on the 8-bit and 16-bit reference images and median size 3 gains at least 10 dB on salt-and-pepper",
+        "`uv run ruff check` and `uv run ruff format --check` pass"
+      ]
+    },
+    {
+      "id": "T2",
+      "title": "Image decode, limits, encode and display previews",
+      "kind": "judgment",
+      "reqs": ["REQ-006", "REQ-007", "REQ-010", "REQ-012", "REQ-019", "REQ-021", "REQ-023", "REQ-025"],
+      "depends_on": ["T1"],
+      "owned_files": ["src/denoise/images.py", "tests/test_images.py"],
+      "done": [
+        "`uv run pytest tests/test_images.py` passes",
+        "unsupported forms (multi-page TIFF, RGB TIFF, 16-bit PNG, palette PNG, garbage bytes) raise the unsupported-image error",
+        "an image over 40,000,000 pixels is refused from its header without decoding pixel data",
+        "`uv run ruff check` and `uv run ruff format --check` pass"
+      ]
+    },
+    {
+      "id": "T3",
+      "title": "Web page: upload, filter controls, side-by-side view, download",
+      "kind": "judgment",
+      "reqs": ["REQ-026", "REQ-027", "REQ-028", "REQ-029", "REQ-030", "REQ-031", "REQ-032", "REQ-033"],
+      "depends_on": [],
+      "owned_files": ["src/denoise/static/index.html", "src/denoise/static/app.js", "src/denoise/static/style.css", "tests/test_static.py"],
+      "done": [
+        "`uv run pytest tests/test_static.py` passes",
+        "no static file references an http(s) URL on another host",
+        "the page has a file input, a drop area, a filter select, an Apply control, a Download control, a busy indicator and an error area"
+      ]
+    },
+    {
+      "id": "T4",
+      "title": "HTTP API, start command and README",
+      "kind": "judgment",
+      "reqs": ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005", "REQ-008", "REQ-009", "REQ-016", "REQ-017", "REQ-018", "REQ-020", "REQ-022", "REQ-024", "REQ-034"],
+      "depends_on": ["T1", "T2", "T3"],
+      "owned_files": ["src/denoise/app.py", "src/denoise/cli.py", "tests/test_app.py", "tests/test_cli.py", "README.md"],
+      "done": [
+        "`uv run pytest` passes",
+        "`uv run denoise-web` serves the page on http://127.0.0.1:8000/ and `--host`/`--port` change it",
+        "README gives install, start, open and test commands and warns about non-loopback hosts",
+        "`asf gate run` passes for the final commit"
+      ]
+    }
+  ]
+}

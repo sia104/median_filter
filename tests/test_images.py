@@ -1,0 +1,438 @@
+"""Tests for decoding, size limits, encoding and display previews.
+
+Images are built in memory. Where Pillow cannot write a form (16-bit RGB PNG,
+4-bit PNG, header-only files) the test builds the bytes by hand, so the
+expectation does not depend on the decoder under test.
+"""
+
+import io
+import struct
+import zlib
+
+import numpy as np
+import pytest
+import tifffile
+from PIL import Image
+
+from denoise import filters
+from denoise.images import (
+    MAX_PIXELS,
+    DecodedImage,
+    DisplayRange,
+    ImageTooLargeError,
+    UnsupportedImageError,
+    decode,
+    display_range,
+    encode,
+    preview,
+)
+
+RNG = np.random.default_rng(20261201)
+
+
+def random_pixels(shape, dtype=np.uint8):
+    return RNG.integers(0, np.iinfo(dtype).max, size=shape, dtype=dtype, endpoint=True)
+
+
+def pillow_bytes(pixels_or_image, image_format, **options):
+    image = (
+        pixels_or_image
+        if isinstance(pixels_or_image, Image.Image)
+        else Image.fromarray(pixels_or_image)
+    )
+    buffer = io.BytesIO()
+    image.save(buffer, format=image_format, **options)
+    return buffer.getvalue()
+
+
+def tiff_bytes(pixels, **options):
+    buffer = io.BytesIO()
+    tifffile.imwrite(buffer, pixels, **options)
+    return buffer.getvalue()
+
+
+def png_chunk(kind, payload):
+    crc = zlib.crc32(kind + payload)
+    return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", crc)
+
+
+def handmade_png(width, height, bit_depth, colour_type, rows=None):
+    """A PNG from first principles; `rows=None` leaves out the pixel data."""
+    header = struct.pack(">IIBBBBB", width, height, bit_depth, colour_type, 0, 0, 0)
+    chunks = png_chunk(b"IHDR", header)
+    if rows is not None:
+        scanlines = b"".join(b"\x00" + row for row in rows)  # filter type 0
+        chunks += png_chunk(b"IDAT", zlib.compress(scanlines))
+    return b"\x89PNG\r\n\x1a\n" + chunks + png_chunk(b"IEND", b"")
+
+
+def header_only_tiff(shape, dtype):
+    """A TIFF whose header claims `shape` but whose pixel data is cut off."""
+    buffer = io.BytesIO()
+    tifffile.imwrite(buffer, shape=shape, dtype=dtype, metadata=None)
+    return buffer.getvalue()[:400]
+
+
+def png_header(data):
+    """(bit depth, colour type, chunk types) read straight from PNG bytes."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    kinds, offset = [], 8
+    while offset < len(data):
+        (length,) = struct.unpack(">I", data[offset : offset + 4])
+        kinds.append(data[offset + 4 : offset + 8])
+        offset += 12 + length
+    return data[24], data[25], kinds
+
+
+# --- decode: supported forms (REQ-006, REQ-010, REQ-012) ---------------------
+
+
+@pytest.mark.parametrize(
+    ("shape", "has_alpha"),
+    [((13, 17), False), ((13, 17, 2), True), ((13, 17, 3), False), ((13, 17, 4), True)],
+)
+def test_decode_png_keeps_pixels_and_reports_alpha(shape, has_alpha):
+    pixels = random_pixels(shape)
+
+    decoded = decode(pillow_bytes(pixels, "PNG"))
+
+    assert decoded.format == "png"
+    assert decoded.has_alpha is has_alpha
+    assert decoded.pixels.dtype == np.uint8
+    np.testing.assert_array_equal(decoded.pixels, pixels)
+
+
+@pytest.mark.parametrize("shape", [(13, 17), (13, 17, 3)])
+def test_decode_jpeg_greyscale_and_rgb(shape):
+    pixels = np.full(shape, 100, dtype=np.uint8)
+
+    decoded = decode(pillow_bytes(pixels, "JPEG", quality=95))
+
+    assert decoded.format == "jpeg"
+    assert decoded.has_alpha is False
+    assert decoded.pixels.shape == shape
+    assert decoded.pixels.dtype == np.uint8
+    assert np.abs(decoded.pixels.astype(int) - 100).max() <= 2  # lossy codec
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize(
+    "compression", ["raw", "tiff_lzw", "packbits", "tiff_adobe_deflate", "zstd", "lzma"]
+)
+def test_decode_greyscale_tiff_with_lossless_compression(dtype, compression):
+    pixels = random_pixels((11, 19), dtype)
+
+    decoded = decode(pillow_bytes(pixels, "TIFF", compression=compression))
+
+    assert decoded.format == "tiff"
+    assert decoded.has_alpha is False
+    assert decoded.pixels.dtype == dtype
+    np.testing.assert_array_equal(decoded.pixels, pixels)
+
+
+@pytest.mark.parametrize("byteorder", ["<", ">"])
+def test_decode_sixteen_bit_tiff_in_either_byte_order(byteorder):
+    pixels = random_pixels((9, 14), np.uint16)
+    pixels[0, 0] = 0x0102  # asymmetric bytes catch an unswapped read
+
+    decoded = decode(tiff_bytes(pixels, byteorder=byteorder))
+
+    assert decoded.pixels.dtype == np.dtype(np.uint16)
+    assert decoded.pixels.dtype.isnative
+    np.testing.assert_array_equal(decoded.pixels, pixels)
+
+
+# --- decode: unsupported forms (REQ-019) --------------------------------------
+
+
+def multi_page_tiff():
+    buffer = io.BytesIO()
+    with tifffile.TiffWriter(buffer) as writer:
+        writer.write(np.zeros((6, 8), dtype=np.uint16))
+        writer.write(np.zeros((6, 8), dtype=np.uint16))
+    return buffer.getvalue()
+
+
+def eight_bit_palette_image():
+    # 256 colours, so the PNG is stored at 8 bits and only its mode is unsupported.
+    image = Image.new("P", (16, 16))
+    image.putpalette(bytes(range(256)) * 3)
+    image.putdata(range(256))
+    return image
+
+
+def animated_png():
+    frames = [Image.new("L", (8, 6), value) for value in (0, 255)]
+    return pillow_bytes(frames[0], "PNG", save_all=True, append_images=frames[1:])
+
+
+UNSUPPORTED = {
+    "multi-page TIFF": multi_page_tiff,
+    "RGB TIFF": lambda: tiff_bytes(np.zeros((6, 8, 3), dtype=np.uint8)),
+    "signed 16-bit TIFF": lambda: tiff_bytes(np.zeros((6, 8), dtype=np.int16)),
+    "32-bit TIFF": lambda: tiff_bytes(np.zeros((6, 8), dtype=np.uint32)),
+    "float TIFF": lambda: tiff_bytes(np.zeros((6, 8), dtype=np.float32)),
+    "min-is-white TIFF": lambda: tiff_bytes(
+        np.zeros((6, 8), dtype=np.uint8), photometric="miniswhite"
+    ),
+    "palette TIFF": lambda: pillow_bytes(Image.new("P", (8, 6)), "TIFF"),
+    "1-bit TIFF": lambda: pillow_bytes(Image.new("1", (8, 6)), "TIFF"),
+    "JPEG-compressed TIFF": lambda: pillow_bytes(
+        Image.new("L", (8, 6)), "TIFF", compression="tiff_jpeg"
+    ),
+    "16-bit greyscale PNG": lambda: pillow_bytes(np.zeros((6, 8), np.uint16), "PNG"),
+    "16-bit RGB PNG": lambda: handmade_png(2, 1, 16, 2, [bytes(12)]),
+    "4-bit greyscale PNG": lambda: handmade_png(4, 1, 4, 0, [b"\x12\x34"]),
+    "1-bit PNG": lambda: pillow_bytes(Image.new("1", (8, 6)), "PNG"),
+    "8-bit palette PNG": lambda: pillow_bytes(eight_bit_palette_image(), "PNG"),
+    "animated PNG": animated_png,
+    "CMYK JPEG": lambda: pillow_bytes(Image.new("CMYK", (8, 6)), "JPEG"),
+    "GIF": lambda: pillow_bytes(Image.new("L", (8, 6)), "GIF"),
+    "BMP": lambda: pillow_bytes(Image.new("RGB", (8, 6)), "BMP"),
+    "WebP": lambda: pillow_bytes(Image.new("RGB", (8, 6)), "WEBP"),
+    "truncated PNG": lambda: pillow_bytes(random_pixels((40, 40)), "PNG")[:100],
+    "garbage": lambda: b"invalid PNG payload",
+    "empty file": lambda: b"",
+}
+
+
+@pytest.mark.parametrize("kind", UNSUPPORTED)
+def test_decode_rejects_unsupported_images(kind):
+    with pytest.raises(UnsupportedImageError):
+        decode(UNSUPPORTED[kind]())
+
+
+def test_unsupported_message_lists_the_supported_forms():
+    with pytest.raises(UnsupportedImageError, match="single-page greyscale TIFF"):
+        decode(b"garbage")
+
+
+# --- decode: pixel limit (REQ-021) --------------------------------------------
+
+
+def jpeg_claiming(width, height):
+    """A real JPEG whose frame header is patched to claim another size."""
+    data = bytearray(pillow_bytes(Image.new("L", (8, 8)), "JPEG"))
+    sof = data.index(b"\xff\xc0")
+    data[sof + 5 : sof + 9] = struct.pack(">HH", height, width)
+    return bytes(data)
+
+
+TOO_LARGE = {
+    "PNG header": lambda: handmade_png(8001, 5000, 8, 0),
+    "PNG header beyond Pillow's bomb limit": lambda: handmade_png(20000, 10000, 8, 6),
+    "JPEG header": lambda: jpeg_claiming(8001, 5000),
+    "8-bit TIFF header": lambda: header_only_tiff((5000, 8001), np.uint8),
+    "16-bit TIFF header": lambda: header_only_tiff((5000, 8001), np.uint16),
+}
+
+
+@pytest.mark.parametrize("kind", TOO_LARGE)
+def test_decode_refuses_too_many_pixels_from_the_header(kind):
+    # These files hold no pixel data, so only a header check can answer
+    # "too large"; a decode attempt would answer "unsupported" instead.
+    with pytest.raises(ImageTooLargeError, match="40,000,000"):
+        decode(TOO_LARGE[kind]())
+
+
+def test_exactly_the_pixel_limit_is_not_too_large():
+    assert 8000 * 5000 == MAX_PIXELS
+    # The header passes the limit, then decoding finds no pixel data.
+    with pytest.raises(UnsupportedImageError):
+        decode(handmade_png(8000, 5000, 8, 0))
+
+
+def test_too_large_beats_unsupported_form():
+    with pytest.raises(ImageTooLargeError):
+        decode(handmade_png(8001, 5000, 16, 2))
+
+
+# --- encode (REQ-006, REQ-007, REQ-010, REQ-012) -------------------------------
+
+PNG_COLOUR_TYPE = {1: 0, 2: 4, 3: 2, 4: 6}
+
+
+@pytest.mark.parametrize("channels", [1, 2, 3, 4])
+def test_encode_png_source_as_png_with_same_shape_and_depth(channels):
+    shape = (21, 34) if channels == 1 else (21, 34, channels)
+    decoded = decode(pillow_bytes(random_pixels(shape), "PNG"))
+    pixels = random_pixels(shape)
+
+    data, media_type, extension = encode(decoded, pixels)
+
+    assert (media_type, extension) == ("image/png", ".png")
+    bit_depth, colour_type, _ = png_header(data)
+    assert (bit_depth, colour_type) == (8, PNG_COLOUR_TYPE[channels])
+    with Image.open(io.BytesIO(data)) as image:
+        np.testing.assert_array_equal(np.asarray(image), pixels)
+
+
+@pytest.mark.parametrize("shape", [(21, 34), (21, 34, 3)])
+def test_encode_jpeg_source_as_lossless_png(shape):
+    decoded = decode(pillow_bytes(np.zeros(shape, np.uint8), "JPEG"))
+    pixels = random_pixels(shape)
+
+    data, media_type, extension = encode(decoded, pixels)
+
+    assert (media_type, extension) == ("image/png", ".png")
+    assert png_header(data)[0] == 8
+    with Image.open(io.BytesIO(data)) as image:
+        np.testing.assert_array_equal(np.asarray(image), pixels)
+
+
+@pytest.mark.parametrize(("dtype", "bits"), [(np.uint8, 8), (np.uint16, 16)])
+def test_encode_tiff_source_as_single_page_greyscale_tiff(dtype, bits):
+    decoded = decode(tiff_bytes(np.zeros((21, 34), dtype)))
+    pixels = random_pixels((21, 34), dtype)
+
+    data, media_type, extension = encode(decoded, pixels)
+
+    assert (media_type, extension) == ("image/tiff", ".tif")
+    with tifffile.TiffFile(io.BytesIO(data)) as tiff:
+        assert len(tiff.pages) == 1
+        page = tiff.pages[0]
+        assert (page.imagewidth, page.imagelength) == (34, 21)
+        assert (page.samplesperpixel, page.bitspersample) == (1, bits)
+        assert page.photometric == tifffile.PHOTOMETRIC.MINISBLACK
+        np.testing.assert_array_equal(page.asarray(), pixels)
+
+
+def test_encode_keeps_sixteen_bit_values_above_255():
+    pixels = np.tile(np.arange(24_003, 24_048, dtype=np.uint16), (5, 1))
+    decoded = decode(tiff_bytes(pixels))
+
+    data, _, _ = encode(decoded, decoded.pixels)
+
+    np.testing.assert_array_equal(decode(data).pixels, pixels)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        lambda: pillow_bytes(random_pixels((16, 16, 4)), "PNG"),
+        lambda: pillow_bytes(random_pixels((16, 16, 3)), "JPEG"),
+        lambda: tiff_bytes(random_pixels((16, 16), np.uint16)),
+    ],
+    ids=["png", "jpeg", "tiff"],
+)
+def test_encode_is_byte_identical_and_has_no_timestamps(source):
+    decoded = decode(source())
+
+    first = encode(decoded, decoded.pixels)
+    second = encode(decode(source()), decoded.pixels.copy())
+
+    assert first == second
+    if first.media_type == "image/png":
+        assert png_header(first.data)[2] == [b"IHDR", b"IDAT", b"IEND"]
+    else:
+        with tifffile.TiffFile(io.BytesIO(first.data)) as tiff:
+            assert "DateTime" not in tiff.pages[0].tags
+
+
+def test_encode_refuses_pixels_that_do_not_match_the_source():
+    decoded = decode(pillow_bytes(random_pixels((8, 8, 3)), "PNG"))
+    with pytest.raises(ValueError, match="shape"):
+        encode(decoded, random_pixels((8, 8, 4)))
+    with pytest.raises(ValueError, match="dtype"):
+        encode(decoded, random_pixels((8, 8, 3), np.uint16))
+
+
+@pytest.mark.parametrize("channels", [2, 4])
+def test_alpha_survives_decode_filter_encode(channels):
+    pixels = np.full((15, 15, channels), 90, dtype=np.uint8)
+    pixels[..., -1] = random_pixels((15, 15))
+    pixels[7, 7, :-1] = 255  # an impulse the median filter removes
+    decoded = decode(pillow_bytes(pixels, "PNG"))
+
+    filtered = filters.denoise(
+        decoded.pixels, "median", {"size": 3}, has_alpha=decoded.has_alpha
+    )
+    data, _, _ = encode(decoded, filtered)
+
+    result = decode(data)
+    assert result.has_alpha
+    np.testing.assert_array_equal(result.pixels[..., -1], pixels[..., -1])
+    assert (result.pixels[7, 7, :-1] == 90).all()
+
+
+# --- previews (REQ-023, REQ-025) -----------------------------------------------
+
+
+def preview_pixels(data, shape):
+    bit_depth, _, _ = png_header(data)
+    assert bit_depth == 8
+    with Image.open(io.BytesIO(data)) as image:
+        assert image.format == "PNG"
+        assert image.size == (shape[1], shape[0])
+        return np.asarray(image)
+
+
+@pytest.mark.parametrize(
+    ("image_format", "shape"),
+    [
+        ("PNG", (12, 31)),
+        ("PNG", (12, 31, 2)),
+        ("PNG", (12, 31, 3)),
+        ("PNG", (12, 31, 4)),
+        ("TIFF", (12, 31)),
+    ],
+)
+def test_eight_bit_preview_shows_stored_values(image_format, shape):
+    pixels = random_pixels(shape)
+    decoded = decode(pillow_bytes(pixels, image_format))
+
+    shown = preview_pixels(preview(decoded.pixels, display_range(decoded)), shape)
+
+    np.testing.assert_array_equal(shown, pixels)
+
+
+def test_jpeg_preview_is_an_eight_bit_png_of_the_same_size():
+    decoded = decode(pillow_bytes(random_pixels((12, 31, 3)), "JPEG"))
+
+    shown = preview_pixels(preview(decoded.pixels, display_range(decoded)), (12, 31))
+
+    np.testing.assert_array_equal(shown, decoded.pixels)
+
+
+def test_sixteen_bit_preview_maps_original_min_and_max_to_0_and_255():
+    # low = 1000 and high = 1000 + 255 * 100, so each step of 100 is one grey level.
+    steps = np.array([[0, 1, 2, 127, 128], [200, 253, 254, 255, 0]])
+    pixels = (1000 + 100 * steps).astype(np.uint16)
+    decoded = decode(tiff_bytes(pixels))
+
+    display = display_range(decoded)
+    shown = preview_pixels(preview(decoded.pixels, display), pixels.shape)
+
+    assert display == DisplayRange(1000, 26_500)
+    np.testing.assert_array_equal(shown, steps)
+
+
+def test_filtered_preview_uses_the_original_mapping():
+    original = np.array([[1000, 26_500]], dtype=np.uint16)
+    display = display_range(decode(tiff_bytes(original)))
+    # Values inside the original range keep their place on its scale instead of
+    # being stretched to their own min and max; values outside it clip.
+    filtered = np.array([[6000, 11_000, 500, 30_000]], dtype=np.uint16)
+
+    shown = preview_pixels(preview(filtered, display), filtered.shape)
+
+    np.testing.assert_array_equal(shown, [[50, 100, 0, 255]])
+
+
+@pytest.mark.parametrize(("value", "expected"), [(0, 0), (257 * 40, 40), (65535, 255)])
+def test_constant_sixteen_bit_image_previews_on_the_full_range(value, expected):
+    decoded = decode(tiff_bytes(np.full((5, 7), value, dtype=np.uint16)))
+
+    shown = preview_pixels(preview(decoded.pixels, display_range(decoded)), (5, 7))
+
+    assert (shown == expected).all()
+
+
+@pytest.mark.parametrize(("low", "high"), [(5, 5), (9, 3), (-1, 10)])
+def test_display_range_must_be_increasing(low, high):
+    with pytest.raises(ValueError):
+        DisplayRange(low, high)
+
+
+def test_decoded_image_is_the_public_result_type():
+    assert isinstance(decode(pillow_bytes(random_pixels((4, 4)), "PNG")), DecodedImage)

@@ -26,6 +26,7 @@ dev = [
     "mini-racer>=0.14.1",
     "pytest>=8",
     "ruff>=0.17.6",
+    "selenium>=4.54.0",
 ]
 
 [build-system]

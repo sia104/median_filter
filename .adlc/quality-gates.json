@@ -2,7 +2,9 @@
   "schema_version": "1.0",
   "workflow": ".github/workflows/adlc.yml",
   "required_commands": [
-    "uv run pytest"
+    "uv run pytest",
+    "uv run ruff check",
+    "uv run ruff format --check"
   ],
   "required_gates": [
     {
@@ -23,6 +25,16 @@
     {
       "name": "sast-semgrep",
       "command": "semgrep scan --config p/default --error --metrics=off --disable-version-check --quiet .",
+      "execution_mode": "argv"
+    },
+    {
+      "name": "lint",
+      "command": "uv run ruff check",
+      "execution_mode": "argv"
+    },
+    {
+      "name": "format",
+      "command": "uv run ruff format --check",
       "execution_mode": "argv"
     }
   ],

@@ -48,14 +48,18 @@ function updateControls() {
   compare.setAttribute("aria-busy", String(working));
 }
 
-async function run(task) {
+// Runs one request. A request made for a chosen image passes that image's
+// generation: once another image is chosen, the task's `current()` turns false
+// and its late results and errors are dropped. Without one it is always current.
+async function run(task, generation = null) {
+  const current = () => generation === null || generation === state.generation;
   state.pending += 1;
   error.textContent = "";
   updateControls();
   try {
-    await task();
+    await task(current);
   } catch (failure) {
-    error.textContent = failure.message;
+    if (current()) error.textContent = failure.message;
   } finally {
     state.pending -= 1;
     updateControls();
@@ -99,9 +103,11 @@ function renderParams() {
     const label = make("label", { htmlFor: id, id: `${id}-label`, textContent: PARAM_LABELS[p.name] || p.name });
     const hint = make("span", {
       className: "hint",
+      id: `${id}-hint`,
       textContent: `${p.min}–${p.max}${p.type === "odd integer" ? ", odd" : ""}`,
     });
     const number = make("input", { type: "number", id, name: p.name, required: true, ...limits });
+    number.setAttribute("aria-describedby", hint.id);
     number.addEventListener("input", markStale);
     const row = make("div", { className: "param" });
     row.append(make("div", { className: "param-head" }));
@@ -147,20 +153,21 @@ function chooseFile(file) {
   showFileName(file.name);
   show("original", null);
   show("filtered", null);
-  run(async () => {
+  run(async (current) => {
     const body = new FormData();
     body.append("image", file);
     try {
       const response = await request("/api/preview", body);
-      if (generation === state.generation) show("original", await response.blob());
+      const blob = await response.blob();
+      if (current()) show("original", blob);
     } catch (failure) {
-      if (generation === state.generation) {
+      if (current()) {
         state.file = null;
         showFileName(null);
       }
       throw failure;
     }
-  });
+  }, generation);
 }
 
 function showFileName(name) {
@@ -175,17 +182,23 @@ function upload(fields) {
   return body;
 }
 
+// RFC 6266: a UTF-8 filename* (with any language tag) wins over plain filename.
+// Each parameter value is a token or a quoted string, in which \x stands for x.
 function filenameFrom(header) {
-  const encoded = /filename\*\s*=\s*utf-8''([^;]+)/i.exec(header || "");
+  const values = {};
+  const parameter = /;\s*([^\s=;]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]*))/g;
+  for (const [, name, quoted, token] of (header || "").matchAll(parameter)) {
+    values[name.toLowerCase()] ??= quoted === undefined ? token : quoted.replace(/\\(.)/g, "$1");
+  }
+  const encoded = /^utf-8'[^']*'(.+)$/i.exec(values["filename*"] || "");
   if (encoded) {
     try {
-      return decodeURIComponent(encoded[1].trim());
+      return decodeURIComponent(encoded[1]);
     } catch {
       // Fall through to the plain form.
     }
   }
-  const plain = /filename\s*=\s*(?:"([^"]*)"|([^";]+))/i.exec(header || "");
-  return plain ? (plain[1] ?? plain[2].trim()) : null;
+  return values.filename || null;
 }
 
 function save(blob, name) {
@@ -211,27 +224,30 @@ form.addEventListener("submit", (event) => {
   event.preventDefault();
   if (apply.disabled) return;
   const fields = currentFields();
-  const generation = state.generation;
-  run(async () => {
+  run(async (current) => {
     const body = upload(fields);
     body.set("output", "preview");
     const response = await request("/api/denoise", body);
     const blob = await response.blob();
-    if (generation !== state.generation) return;
+    if (!current()) return;
     state.result = fields;
     show("filtered", blob, describe(fields));
-  });
+  }, state.generation);
 });
 
 download.addEventListener("click", () => {
   const fields = state.result;
   const file = state.file;
+  // The download is saved even if another image is chosen meanwhile: the user asked
+  // for it, and its file and name belong to the image it was made from. Only its
+  // errors are scoped to the current image.
   run(async () => {
     const response = await request("/api/denoise", upload(fields));
+    const blob = await response.blob();
     const ext = /\.tiff?$/i.test(file.name) ? ".tif" : ".png";
     const fallback = `${file.name.replace(/\.[^.]*$/, "")}_${fields[0][1]}${ext}`;
-    save(await response.blob(), filenameFrom(response.headers.get("Content-Disposition")) || fallback);
-  });
+    save(blob, filenameFrom(response.headers.get("Content-Disposition")) || fallback);
+  }, state.generation);
 });
 
 fileInput.addEventListener("change", () => {

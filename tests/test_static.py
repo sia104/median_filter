@@ -86,6 +86,18 @@ def test_original_and_filtered_previews_are_side_by_side(page):
     assert re.search(r"\.compare\s*\{[^}]*" + two_columns, css)
 
 
+# REQ-028, REQ-029: a pane shows its image only once app.js marks it has-image;
+# until then its placeholder shows. test_page.py checks app.js sets the class.
+def test_pane_shows_its_image_only_with_the_has_image_class(page):
+    css = (STATIC / "style.css").read_text()
+    rule = re.search(
+        r"\.pane:not\(\.has-image\) img,\s*\.pane\.has-image \.empty\s*\{([^}]*)\}", css
+    )
+    assert rule and re.search(r"display:\s*none", rule[1])
+    for name in ("original", "filtered"):
+        assert "pane" in element(page, name, "figure")["class"].split()
+
+
 # REQ-030, REQ-031
 def test_busy_and_error_messages_are_announced(page):
     assert element(page, "busy", "p")["role"] == "status"

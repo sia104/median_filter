@@ -151,11 +151,22 @@ class Browser:
         return len(self.requests) - 1
 
     def select_filter(self, name):
-        self.ctx.eval(f"""{{
-            const select = document.getElementById("filter");
-            select.value = {json.dumps(name)};
-            select.dispatch("change");
-        }}""")
+        """Picks a filter as a user can: one of the options of the enabled select."""
+        self.ctx.eval(f'document.getElementById("filter").pick({json.dumps(name)})')
+
+    def filter_options(self):
+        return self.js("""document.getElementById("filter").options.map(
+            (option) => [option.value, option.textContent])""")
+
+    def shows(self, pane):
+        """What a pane shows: style.css shows its img only while the pane has the
+        has-image class, and its placeholder only while it hasn't
+        (test_static.py checks that rule)."""
+        if not self.js(
+            f"document.getElementById({json.dumps(pane)}).classList.contains('has-image')"
+        ):
+            return "placeholder"
+        return self.el(f"{pane}-img", "src")
 
     def params(self):
         return self.js("""[...document.getElementById("params").querySelectorAll("input")].map((input) => ({
@@ -175,7 +186,6 @@ class Browser:
 def browser():
     page = Browser()
     assert page.requests == [{"url": "/api/filters", "method": "GET", "fields": None}]
-    page.ctx.eval('document.getElementById("filter").value = "median"')
     page.reply(0, json=FILTERS)
     return page
 
@@ -196,6 +206,20 @@ def applied(chosen):
 
 def fields(request):
     return dict(request["fields"])
+
+
+# REQ-027
+def test_filter_select_offers_the_filters_the_server_lists():
+    page = Browser()
+    assert page.el("filter", "disabled") is True
+    assert page.filter_options() == []
+    page.reply(0, json=FILTERS)
+    assert page.el("filter", "disabled") is False
+    assert page.filter_options() == [
+        ["median", "Median"],
+        ["nlm", "Non-local means"],
+    ]
+    assert page.el("filter", "value") == "median"  # the first is selected
 
 
 # REQ-027
@@ -252,8 +276,10 @@ def test_chosen_image_is_previewed(browser, how):
         "method": "POST",
         "fields": [["image", "file:scan.png"]],
     }
+    assert browser.shows("original") == "placeholder"
     browser.reply(index, blob="scan-preview")
-    assert browser.el("original-img", "src") == "blob:scan-preview"
+    assert browser.shows("original") == "blob:scan-preview"
+    assert browser.shows("filtered") == "placeholder"
     assert browser.el("file-name", "textContent") == "scan.png"
 
 
@@ -270,9 +296,44 @@ def test_apply_sends_the_chosen_settings_and_shows_the_filtered_preview(chosen):
         "output": "preview",
     }
     chosen.reply(index, blob="scan-filtered")
-    assert chosen.el("original-img", "src") == "blob:scan-preview"
-    assert chosen.el("filtered-img", "src") == "blob:scan-filtered"
+    assert chosen.shows("original") == "blob:scan-preview"
+    assert chosen.shows("filtered") == "blob:scan-filtered"
     assert chosen.el("filtered-meta", "textContent") == "Median · size 5"
+
+
+# REQ-027, REQ-029: the filter the user picks is the one applied.
+def test_apply_sends_the_picked_filter_and_its_parameters(chosen):
+    chosen.select_filter("nlm")
+    chosen.set_param("h", "0.25")
+    index = chosen.click("apply")
+    assert fields(chosen.requests[index]) == {
+        "image": "file:scan.png",
+        "filter": "nlm",
+        "h": "0.25",
+        "patch_size": "5",
+        "patch_distance": "6",
+        "output": "preview",
+    }
+    chosen.reply(index, blob="scan-filtered")
+    assert chosen.el("filtered-meta", "textContent") == (
+        "Non-local means · h 0.25, patch_size 5, patch_distance 6"
+    )
+
+
+# REQ-027: like a browser, the page sends nothing while a value breaks its limits.
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("size", "4"), ("size", "1"), ("size", "17"), ("size", "")],
+)
+def test_apply_sends_nothing_while_a_parameter_is_out_of_its_limits(
+    chosen, name, value
+):
+    before = len(chosen.requests)
+    chosen.set_param(name, value)
+    chosen.click("apply")
+    assert len(chosen.requests) == before
+    chosen.set_param(name, "5")
+    assert chosen.click("apply") == before
 
 
 # REQ-030
@@ -308,11 +369,12 @@ def test_apply_is_enabled_again_after_a_failed_request(chosen):
 
 # REQ-031
 def test_server_error_message_is_shown(chosen):
-    chosen.set_param("size", "4")
-    message = "size must be an odd integer from 3 to 15"
-    chosen.reply(chosen.click("apply"), status=400, json={"error": message})
+    index = chosen.click("apply")
+    assert fields(chosen.requests[index])["size"] == "3"  # a valid request
+    message = "The image could not be filtered: out of memory."
+    chosen.reply(index, status=500, json={"error": message})
     assert chosen.el("error", "textContent") == message
-    assert chosen.el("filtered-img", "src") is None
+    assert chosen.shows("filtered") == "placeholder"
 
 
 # REQ-032
@@ -327,11 +389,15 @@ def test_download_requests_the_full_fidelity_file(applied):
 
 
 # REQ-032, REQ-008: the saved name is the server's, preferring RFC 6266 filename*.
+# Each name differs from the one the page would make up (scan_median.png).
 @pytest.mark.parametrize(
     ("header", "saved"),
     [
-        ('attachment; filename="scan_median.png"', "scan_median.png"),
-        ("attachment; filename=scan_median.png", "scan_median.png"),
+        ('attachment; filename="scan-2_median.png"', "scan-2_median.png"),
+        ("attachment; filename=scan-2_median.png", "scan-2_median.png"),
+        ("attachment;filename = scan-2_median.png ", "scan-2_median.png"),
+        (r'attachment; filename="scan \"A\"_median.png"', 'scan "A"_median.png'),
+        (r'attachment; filename="a\\b;c_median.png"', r"a\b;c_median.png"),
         (
             "attachment; filename=\"cafe_median.tif\"; filename*=UTF-8'en'caf%C3%A9_median.tif",
             "café_median.tif",
@@ -349,6 +415,12 @@ def test_download_saves_under_the_server_filename(applied, header, saved):
     assert applied.downloads == [{"name": saved, "href": "blob:scan-full"}]
 
 
+# REQ-032: without a name from the server the page makes up the REQ-008 one.
+def test_download_without_a_server_filename_uses_the_req_008_name(applied):
+    applied.reply(applied.click("download"), blob="scan-full")
+    assert applied.downloads == [{"name": "scan_median.png", "href": "blob:scan-full"}]
+
+
 # Each test below answers a request for an earlier image only after a newer image
 # is chosen: the page must keep showing, and filtering, the newer image.
 
@@ -361,7 +433,7 @@ def test_late_preview_of_an_earlier_image_is_dropped(browser):
     second = browser.choose("b.png")
     browser.reply(second, blob="b-preview")
     browser.finish_body(first)
-    assert browser.el("original-img", "src") == "blob:b-preview"
+    assert browser.shows("original") == "blob:b-preview"
     assert browser.el("file-name", "textContent") == "b.png"
     apply = browser.click("apply")
     assert fields(browser.requests[apply])["image"] == "file:b.png"
@@ -382,7 +454,7 @@ def test_late_filtered_preview_of_an_earlier_image_is_dropped(chosen):
     chosen.reply(apply, blob="scan-filtered", holdBody=True)
     chosen.reply(chosen.choose("b.png"), blob="b-preview")
     chosen.finish_body(apply)
-    assert chosen.el("filtered-img", "src") is None
+    assert chosen.shows("filtered") == "placeholder"
     assert chosen.el("download", "disabled") is True
 
 
@@ -399,4 +471,4 @@ def test_download_started_before_choosing_another_image_is_still_saved(applied):
     applied.reply(applied.choose("b.png"), blob="b-preview")
     applied.finish_body(download)
     assert applied.downloads == [{"name": "scan_median.png", "href": "blob:scan-full"}]
-    assert applied.el("original-img", "src") == "blob:b-preview"
+    assert applied.shows("original") == "blob:b-preview"

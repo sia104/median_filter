@@ -111,13 +111,68 @@ class FakeElement {
     if (this.tagName === "BUTTON" && this.type === "submit") {
       let form = this.parent;
       while (form && form.tagName !== "FORM") form = form.parent;
-      if (form) form.dispatch("submit");
+      // Interactive validation: a form with an invalid control fires no submit event.
+      if (form && [...form.descendants()].every((el) => el.validity.valid)) form.dispatch("submit");
     }
+  }
+
+  // Constraint validation for the controls the page has: a required value, and a
+  // number input's min, max and step (counted from min, as browsers do).
+  get validity() {
+    if (this.tagName !== "INPUT" || this.disabled) return { valid: true };
+    const value = String(this.value ?? "");
+    const valueMissing = Boolean(this.required) && value === "";
+    if (this.type !== "number" || value === "") return { valid: !valueMissing, valueMissing };
+    const number = Number(value);
+    const badInput = !Number.isFinite(number);
+    const rangeUnderflow = this.min !== undefined && number < Number(this.min);
+    const rangeOverflow = this.max !== undefined && number > Number(this.max);
+    const step = this.step === undefined ? 1 : this.step;
+    const steps = (number - Number(this.min ?? 0)) / Number(step);
+    const stepMismatch = step !== "any" && Math.abs(steps - Math.round(steps)) > 1e-9;
+    return {
+      valid: !(badInput || rangeUnderflow || rangeOverflow || stepMismatch),
+      badInput,
+      rangeUnderflow,
+      rangeOverflow,
+      stepMismatch,
+    };
   }
 }
 
+// A <select>'s value is always one of its options' values, or "" with none.
+// With no option chosen it shows the first, as a single-line select does.
+class FakeSelect extends FakeElement {
+  get options() {
+    return this.children.filter((child) => child.tagName === "OPTION");
+  }
+
+  get value() {
+    const chosen = this.options.includes(this.chosen) ? this.chosen : this.options[0];
+    return chosen ? chosen.value : "";
+  }
+
+  set value(value) {
+    this.chosen = this.options.find((option) => option.value === String(value)) || null;
+  }
+
+  // What a user can do: pick one of the options of an enabled select.
+  pick(value) {
+    if (this.disabled) throw new Error(`#${this.id} is disabled`);
+    const option = this.options.find((o) => o.value === value);
+    if (!option) throw new Error(`#${this.id} has no option ${value}`);
+    this.chosen = option;
+    this.dispatch("input");
+    this.dispatch("change");
+  }
+}
+
+function __element(tag, attrs) {
+  return tag.toLowerCase() === "select" ? new FakeSelect(tag, attrs) : new FakeElement(tag, attrs);
+}
+
 function __build(node) {
-  const el = new FakeElement(node.tag, node.attrs);
+  const el = __element(node.tag, node.attrs);
   el.textContent = node.text;
   for (const child of node.children) el.append(__build(child));
   return el;
@@ -135,7 +190,7 @@ function __load(tree) {
     body: __browser.root.querySelectorAll("body")[0],
     getElementById: (id) => [...__browser.root.descendants()].find((el) => el.id === id) || null,
     querySelectorAll: (selector) => __browser.root.querySelectorAll(selector),
-    createElement: (tag) => new FakeElement(tag),
+    createElement: (tag) => __element(tag),
   };
 }
 

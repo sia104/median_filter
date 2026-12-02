@@ -183,17 +183,22 @@ function upload(fields) {
 }
 
 // RFC 6266: a UTF-8 filename* (with any language tag) wins over plain filename.
+// Each parameter value is a token or a quoted string, in which \x stands for x.
 function filenameFrom(header) {
-  const encoded = /filename\*\s*=\s*utf-8'[^']*'([^;]+)/i.exec(header || "");
+  const values = {};
+  const parameter = /;\s*([^\s=;]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]*))/g;
+  for (const [, name, quoted, token] of (header || "").matchAll(parameter)) {
+    values[name.toLowerCase()] ??= quoted === undefined ? token : quoted.replace(/\\(.)/g, "$1");
+  }
+  const encoded = /^utf-8'[^']*'(.+)$/i.exec(values["filename*"] || "");
   if (encoded) {
     try {
-      return decodeURIComponent(encoded[1].trim());
+      return decodeURIComponent(encoded[1]);
     } catch {
       // Fall through to the plain form.
     }
   }
-  const plain = /filename\s*=\s*(?:"([^"]*)"|([^";]+))/i.exec(header || "");
-  return plain ? (plain[1] ?? plain[2].trim()) : null;
+  return values.filename || null;
 }
 
 function save(blob, name) {

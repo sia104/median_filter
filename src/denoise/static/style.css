@@ -491,9 +491,15 @@ button:disabled {
     gap: 0.5rem;
   }
 
+  /* Fit hugs a wide image here, but a tall one is bounded by the viewport so the
+     whole image still fits on screen. */
   .compare[data-zoom="0"] .view {
     height: auto;
     min-height: 10rem;
+  }
+
+  .compare[data-zoom="0"] .view img {
+    max-height: 60dvh;
   }
 
   .view {

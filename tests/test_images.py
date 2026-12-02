@@ -14,7 +14,7 @@ import pytest
 import tifffile
 from PIL import Image, ImageFile
 
-from denoise import filters
+from denoise import filters, images
 from denoise.images import (
     MAX_PIXELS,
     DecodedImage,
@@ -327,6 +327,23 @@ def jpeg_with_two_frames(first, second):
     return data[:sof] + claiming(*first) + claiming(*second) + data[end:]
 
 
+def jpeg_with_frame_after_stuffed_byte(width, height):
+    """A real 8x8 JPEG with a second frame header, claiming `width` x `height`,
+    placed just before the scan behind an FF00 byte pair and a length that
+    would skip it if FF00 were read as a length-prefixed segment."""
+    data = pillow_bytes(Image.new("L", (8, 8), 90), "JPEG")
+    sof = data.index(b"\xff\xc0")
+    (length,) = struct.unpack(">H", data[sof + 2 : sof + 4])
+    frame = (
+        data[sof : sof + 5]
+        + struct.pack(">HH", height, width)
+        + data[sof + 9 : sof + 2 + length]
+    )
+    sos = data.index(b"\xff\xda")
+    hidden = b"\xff\x00" + struct.pack(">H", 2 + len(frame)) + frame
+    return data[:sos] + hidden + data[sos:]
+
+
 def tiff_with_tiles(width, height):
     """A 16x16 tiled TIFF whose tile size is patched to `width` x `height`."""
     data = tiff_bytes(np.zeros((16, 16), np.uint8), tile=(16, 16), compression="zlib")
@@ -342,6 +359,9 @@ TOO_LARGE = {
     "TIFF tile larger than the limit": lambda: tiff_with_tiles(65520, 65520),
     "PNG header beyond Pillow's bomb limit": lambda: handmade_png(20000, 10000, 8, 6),
     "JPEG header": lambda: jpeg_claiming(8001, 5000),
+    "JPEG frame header after a stuffed FF00": lambda: (
+        jpeg_with_frame_after_stuffed_byte(30000, 30000)
+    ),
     "8-bit TIFF header": lambda: header_only_tiff((5000, 8001), np.uint8),
     "16-bit TIFF header": lambda: header_only_tiff((5000, 8001), np.uint16),
 }
@@ -366,6 +386,21 @@ CONFLICTING_HEADERS = {
 def test_decode_rejects_conflicting_headers_before_decoding(kind, pixel_loads):
     with pytest.raises(UnsupportedImageError):
         decode(CONFLICTING_HEADERS[kind]())
+    assert pixel_loads == []
+
+
+# The header walkers and Pillow must agree on the size checked against the limit;
+# if a walker ever misreads a file, the size Pillow parsed still has to match.
+@pytest.mark.parametrize(
+    ("walker", "image_format"), [("_png_size", "PNG"), ("_jpeg_size", "JPEG")]
+)
+def test_decode_rejects_a_size_pillow_parsed_differently(
+    walker, image_format, monkeypatch, pixel_loads
+):
+    data = pillow_bytes(Image.new("L", (8, 8), 90), image_format)
+    monkeypatch.setattr(images, walker, lambda _data: (4, 4))
+    with pytest.raises(UnsupportedImageError, match="headers disagree"):
+        decode(data)
     assert pixel_loads == []
 
 

@@ -61,7 +61,8 @@ TIFF_PHOTOMETRICS = {tifffile.PHOTOMETRIC.MINISBLACK, tifffile.PHOTOMETRIC.MINIS
 # JPEG frame headers (SOF0-SOF15 less DHT, JPG and DAC) and the markers that
 # carry no length field (TEM, RST0-7, SOI).
 JPEG_FRAME_MARKERS = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
-JPEG_STANDALONE_MARKERS = frozenset({0x01, *range(0xD0, 0xD9)})
+# FF00 is a stuffed byte, not a segment: Pillow and libjpeg skip just those two bytes.
+JPEG_STANDALONE_MARKERS = frozenset({0x00, 0x01, *range(0xD0, 0xD9)})
 JPEG_SCAN_OR_END = frozenset({0xDA, 0xD9})
 MPF_NUMBER_OF_IMAGES = 0xB001  # CIPA DC-007 multi-picture index tag
 

@@ -417,6 +417,8 @@ button:disabled {
 
 .view {
   display: grid;
+  /* One definite cell, so Fit can bound the image's height as well as its width. */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   height: min(72dvh, 48rem);
   border-radius: var(--radius);
@@ -489,9 +491,15 @@ button:disabled {
     gap: 0.5rem;
   }
 
+  /* Fit hugs a wide image here, but a tall one is bounded by the viewport so the
+     whole image still fits on screen. */
   .compare[data-zoom="0"] .view {
     height: auto;
     min-height: 10rem;
+  }
+
+  .compare[data-zoom="0"] .view img {
+    max-height: 60dvh;
   }
 
   .view {

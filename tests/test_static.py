@@ -1,7 +1,6 @@
 """Structure checks for the web page's static files (REQ-026 to REQ-033).
 
-The server does not exist in this task, so the files are read from disk. The
-behaviour in a real browser is judged in evaluation (plan.md, test strategy).
+The page's behaviour is tested in test_page.py, by running app.js.
 """
 
 import re
@@ -41,11 +40,6 @@ def page():
     return parser
 
 
-@pytest.fixture(scope="module")
-def script():
-    return (STATIC / "app.js").read_text()
-
-
 def element(page, element_id, tag):
     assert element_id in page.elements, f"#{element_id} is missing"
     found, attributes = page.elements[element_id]
@@ -69,56 +63,47 @@ def test_no_file_refers_to_another_host(name):
 
 
 # REQ-026
-def test_image_can_be_picked_or_dropped(page, script):
-    picker = element(page, "file", "input")
-    assert picker["type"] == "file"
+def test_image_can_be_picked_or_dropped(page):
+    assert element(page, "file", "input")["type"] == "file"
     assert "file" in page.labelled
     element(page, "drop", "label")
-    for event in ("dragover", "drop"):
-        assert f'"{event}"' in script
-    assert "dataTransfer.files" in script
-    assert 'fileInput.value = ""' in script
 
 
 # REQ-027
-def test_filter_select_and_parameters_come_from_the_api(page, script):
+def test_filter_select_and_parameters_have_a_place(page):
     element(page, "filter", "select")
     assert "filter" in page.labelled
     element(page, "params", "div")
-    assert '"/api/filters"' in script
-    for field in ("p.min", "p.max", "p.default"):
-        assert field in script
-    assert '"odd integer" ? 2' in script
 
 
-# REQ-028, REQ-029
-def test_original_and_filtered_previews_are_shown_side_by_side(page, script):
+# REQ-029
+def test_original_and_filtered_previews_are_side_by_side(page):
     for name in ("original", "filtered"):
         element(page, f"{name}-img", "img")
     element(page, "apply", "button")
-    assert '"/api/preview"' in script
-    assert '"/api/denoise"' in script
-    assert 'set("output", "preview")' in script
     css = (STATIC / "style.css").read_text()
     two_columns = r"grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)"
     assert re.search(r"\.compare\s*\{[^}]*" + two_columns, css)
 
 
-# REQ-030
-def test_busy_indicator_and_disabled_apply(page, script):
-    busy = element(page, "busy", "p")
-    assert busy["role"] == "status"
-    assert "apply.disabled" in script
+# REQ-028, REQ-029: a pane shows its image only once app.js marks it has-image;
+# until then its placeholder shows. test_page.py checks app.js sets the class.
+def test_pane_shows_its_image_only_with_the_has_image_class(page):
+    css = (STATIC / "style.css").read_text()
+    rule = re.search(
+        r"\.pane:not\(\.has-image\) img,\s*\.pane\.has-image \.empty\s*\{([^}]*)\}", css
+    )
+    assert rule and re.search(r"display:\s*none", rule[1])
+    for name in ("original", "filtered"):
+        assert "pane" in element(page, name, "figure")["class"].split()
 
 
-# REQ-031
-def test_error_messages_are_announced(page, script):
+# REQ-030, REQ-031
+def test_busy_and_error_messages_are_announced(page):
+    assert element(page, "busy", "p")["role"] == "status"
     assert element(page, "error", "p")["role"] == "alert"
-    assert "body.error" in script
 
 
 # REQ-032
-def test_download_saves_full_fidelity_file_with_server_filename(page, script):
+def test_download_starts_disabled(page):
     assert element(page, "download", "button")["disabled"] == ""
-    assert '"Content-Disposition"' in script
-    assert ".download = " in script

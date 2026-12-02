@@ -6,8 +6,7 @@ parameter, 413 for an upload over 25 MiB or an image over `images.MAX_PIXELS`,
 """
 
 import re
-from importlib.resources import files
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 import numpy as np
@@ -19,6 +18,8 @@ from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException
 
 from denoise import filters, images
+
+STATIC_DIR = Path(__file__).parent / "static"
 
 MAX_UPLOAD_BYTES = 25 * 1024**2
 
@@ -35,7 +36,7 @@ class RequestError(Exception):
 
 def create_app() -> FastAPI:
     app = FastAPI(title="denoise", docs_url=None, redoc_url=None, openapi_url=None)
-    index = (files("denoise") / "static" / "index.html").read_text(encoding="utf-8")
+    index = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
 
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, error: HTTPException) -> JSONResponse:
@@ -86,7 +87,7 @@ def create_app() -> FastAPI:
             headers={"Content-Disposition": _attachment(filename)},
         )
 
-    app.mount("/static", StaticFiles(packages=[("denoise", "static")]), name="static")
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app
 
 

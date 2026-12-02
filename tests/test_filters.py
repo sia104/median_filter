@@ -190,3 +190,46 @@ def test_denoise_rejects_unsupported_pixel_arrays():
         denoise(np.zeros((4, 4), dtype=np.float32), "median", {"size": 3})
     with pytest.raises(ValueError, match="alpha"):
         denoise(np.zeros((4, 4), dtype=np.uint8), "median", {"size": 3}, has_alpha=True)
+
+
+# REQ-005, REQ-009: every parameter reaches its filter. Each value below differs
+# from the default, and on the noisy reference image a larger smoothing value
+# must leave less noise in the constant right half.
+SMOOTHER = {
+    ("median", "size"): 7,
+    ("gaussian", "sigma"): 3.0,
+    ("bilateral", "sigma_color"): 0.5,
+    ("bilateral", "sigma_spatial"): 6.0,
+    ("nlm", "h"): 0.3,
+}
+OTHER_VALUES = {
+    **SMOOTHER,
+    ("nlm", "patch_size"): 3,
+    ("nlm", "patch_distance"): 2,
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "param"), OTHER_VALUES, ids=[f"{n}-{p}" for n, p in OTHER_VALUES]
+)
+def test_each_parameter_changes_the_result(name, param):
+    _, noisy = reference_noise(8)
+    value = OTHER_VALUES[name, param]
+    assert value != defaults(name)[param]
+
+    at_default = denoise(noisy, name, defaults(name))
+    at_value = denoise(noisy, name, {**defaults(name), param: value})
+
+    assert not np.array_equal(at_value, at_default)
+    if (name, param) in SMOOTHER:
+        flat = np.s_[8:-8, 72:-8]  # inside the constant half, away from edges
+        assert at_value[flat].std() < at_default[flat].std()
+
+
+def test_median_size_sets_the_window():
+    # A 3x3 bright block: a 3x3 window at its centre sees 9 of 9 bright pixels and
+    # keeps it; a 5x5 window sees 9 of 25 and erases it.
+    pixels = np.zeros((15, 15), dtype=np.uint8)
+    pixels[6:9, 6:9] = 255
+    assert denoise(pixels, "median", {"size": 3})[7, 7] == 255
+    assert denoise(pixels, "median", {"size": 5})[7, 7] == 0

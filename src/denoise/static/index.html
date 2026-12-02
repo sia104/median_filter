@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Denoise</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <h1>Denoise</h1>
+  <p>Runs on this computer. Images are never stored.</p>
+</header>
+
+<main class="app">
+  <form id="controls" class="controls">
+    <label id="drop" class="drop" for="file">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
+      <span class="drop-title" id="file-name">Choose an image</span>
+      <span id="drop-action">or drop one here</span>
+      <span class="drop-hint">PNG, JPEG, or greyscale TIFF up to 16-bit</span>
+      <input id="file" class="visually-hidden" type="file" name="image"
+             accept=".png,.jpg,.jpeg,.tif,.tiff,image/png,image/jpeg,image/tiff">
+    </label>
+
+    <div class="field">
+      <label for="filter">Filter</label>
+      <select id="filter" name="filter" disabled></select>
+    </div>
+
+    <fieldset class="field">
+      <legend>Parameters</legend>
+      <div id="params" class="params"></div>
+    </fieldset>
+
+    <div class="run">
+      <div class="actions">
+        <button id="apply" class="primary" type="submit" disabled>Apply filter</button>
+        <button id="download" type="button" disabled>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0-4.5-4.5M12 16l4.5-4.5M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
+          Download
+        </button>
+      </div>
+      <p id="busy" class="busy" role="status"></p>
+    </div>
+    <p id="error" class="error" role="alert"></p>
+  </form>
+
+  <section class="stage" aria-label="Comparison">
+    <div class="stage-head">
+      <h2>Compare</h2>
+      <fieldset class="zoom">
+        <legend class="visually-hidden">Zoom</legend>
+        <label><input type="radio" name="zoom" value="0" checked> Fit</label>
+        <label><input type="radio" name="zoom" value="1"> 1:1</label>
+        <label><input type="radio" name="zoom" value="2"> 2:1</label>
+      </fieldset>
+    </div>
+    <div id="compare" class="compare" data-zoom="0">
+      <figure id="original" class="pane">
+        <figcaption>Original <span class="meta" id="original-meta"></span></figcaption>
+        <div class="view" tabindex="0" aria-label="Original image">
+          <img id="original-img" alt="Original image preview">
+          <p class="empty">Choose an image to begin.</p>
+        </div>
+      </figure>
+      <figure id="filtered" class="pane">
+        <figcaption>Filtered <span class="meta" id="filtered-meta"></span></figcaption>
+        <div class="view" tabindex="0" aria-label="Filtered image">
+          <img id="filtered-img" alt="Filtered image preview">
+          <p class="empty">Apply a filter to see the result here.</p>
+        </div>
+      </figure>
+    </div>
+  </section>
+</main>
+</body>
+</html>

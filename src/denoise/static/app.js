@@ -233,10 +233,12 @@ form.addEventListener("submit", (event) => {
 download.addEventListener("click", () => {
   const fields = state.result;
   const file = state.file;
-  run(async (current) => {
+  // The download is saved even if another image is chosen meanwhile: the user asked
+  // for it, and its file and name belong to the image it was made from. Only its
+  // errors are scoped to the current image.
+  run(async () => {
     const response = await request("/api/denoise", upload(fields));
     const blob = await response.blob();
-    if (!current()) return;
     const ext = /\.tiff?$/i.test(file.name) ? ".tif" : ".png";
     const fallback = `${file.name.replace(/\.[^.]*$/, "")}_${fields[0][1]}${ext}`;
     save(blob, filenameFrom(response.headers.get("Content-Disposition")) || fallback);

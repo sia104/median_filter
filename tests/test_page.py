@@ -386,14 +386,17 @@ def test_late_filtered_preview_of_an_earlier_image_is_dropped(chosen):
     assert chosen.el("download", "disabled") is True
 
 
-def test_late_download_of_an_earlier_image_is_dropped(applied):
+# REQ-032: a download the user asked for is still saved, under its own name, even
+# if another image is chosen before it arrives.
+def test_download_started_before_choosing_another_image_is_still_saved(applied):
     download = applied.click("download")
     applied.reply(
         download,
         blob="scan-full",
-        headers={"Content-Disposition": "attachment; filename=x"},
+        headers={"Content-Disposition": 'attachment; filename="scan_median.png"'},
         holdBody=True,
     )
     applied.reply(applied.choose("b.png"), blob="b-preview")
     applied.finish_body(download)
-    assert applied.downloads == []
+    assert applied.downloads == [{"name": "scan_median.png", "href": "blob:scan-full"}]
+    assert applied.el("original-img", "src") == "blob:b-preview"

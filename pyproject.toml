@@ -22,6 +22,7 @@ denoise-web = "denoise.cli:main"
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
+    "mini-racer>=0.14.1",
     "pytest>=8",
     "ruff>=0.17.6",
 ]
